@@ -189,18 +189,19 @@ class XPay extends LarapayBase implements LarapayInterface
             return $this;
         }
 
-        $baseAmount = round((float) $this->amount, 2);
-        $unitAmount = $this->toMinorUnits($baseAmount);
+        $decimals     = $this->currencyDecimals($this->currency);
+        $baseAmount   = round((float) $this->amount, $decimals);
+        $unitAmount   = $this->toMinorUnits($baseAmount, $this->currency);
 
         $computedFee = 0.0;
         if ($this->fee_amount !== null && $this->fee_amount > 0) {
-            $computedFee = round((float) $this->fee_amount, 2);
+            $computedFee = round((float) $this->fee_amount, $decimals);
         } elseif ($this->pass_fees && ($this->fee_percentage > 0 || $this->fee_fixed > 0)) {
-            $computedFee = round(($baseAmount * ($this->fee_percentage / 100)) + $this->fee_fixed, 2);
+            $computedFee = round(($baseAmount * ($this->fee_percentage / 100)) + $this->fee_fixed, $decimals);
         }
 
         $this->fee_amount   = $computedFee;
-        $this->total_amount = round($baseAmount + $computedFee, 2);
+        $this->total_amount = round($baseAmount + $computedFee, $decimals);
 
         $orderRef    = (string) ($this->cart_id ?? $this->uid ?? uniqid('order_'));
         $productName = trim((string) ($this->cart_description ?: "Order #{$orderRef}"));
@@ -236,7 +237,7 @@ class XPay extends LarapayBase implements LarapayInterface
             ],
         ];
 
-        if ($computedFee > 0 && $this->toMinorUnits($computedFee) > 0) {
+        if ($computedFee > 0 && $this->toMinorUnits($computedFee, $this->currency) > 0) {
             $feeLabel = $this->fee_percentage > 0
                 ? 'Payment Gateway Fee (' . rtrim(rtrim(number_format($this->fee_percentage, 2, '.', ''), '0'), '.') . '%)'
                 : 'Payment Gateway Fee';
@@ -244,7 +245,7 @@ class XPay extends LarapayBase implements LarapayInterface
             $lineItems[] = [
                 'priceData' => [
                     'currency'    => $this->currency,
-                    'unitAmount'  => $this->toMinorUnits($computedFee),
+                    'unitAmount'  => $this->toMinorUnits($computedFee, $this->currency),
                     'productData' => [
                         'name'        => $feeLabel,
                         'description' => 'Online payment processing fee',
@@ -459,14 +460,18 @@ class XPay extends LarapayBase implements LarapayInterface
             return false;
         }
 
+        $txCurrency = $this->transaction->currency ?: $this->currency ?: 'USD';
+        $decimals   = $this->currencyDecimals($txCurrency);
+        $tol        = 10 ** -$decimals;
+
         $alreadyRefunded = (float) $this->transaction->children()
             ->where('type', 'refund')
             ->where('status', 'success')
             ->sum('amount');
 
-        $remaining = round(max(0.0, (float) $this->transaction->amount - $alreadyRefunded), 2);
+        $remaining = round(max(0.0, (float) $this->transaction->amount - $alreadyRefunded), $decimals);
 
-        return $remaining > 0 && abs($requestedAmount - $remaining) < 0.01;
+        return $remaining > 0 && abs($requestedAmount - $remaining) <= $tol;
     }
 
     /**
@@ -515,11 +520,11 @@ class XPay extends LarapayBase implements LarapayInterface
                 ?? null;
 
             if (is_numeric($exchangeRate) && (float) $exchangeRate > 0) {
-                return max(1, $this->toMinorUnits($requestedAmount * (float) $exchangeRate));
+                return max(1, $this->toMinorUnits($requestedAmount * (float) $exchangeRate, $piCurrency));
             }
         }
 
-        return $this->toMinorUnits($requestedAmount);
+        return $this->toMinorUnits($requestedAmount, $txCurrency);
     }
 
     /**
@@ -718,11 +723,12 @@ class XPay extends LarapayBase implements LarapayInterface
      */
     public function getPaidAmount(): ?float
     {
+        $txCurr = $this->getPaidCurrency() ?: $this->currency;
         if (isset($this->callbackData['amountTotal']) && is_numeric($this->callbackData['amountTotal'])) {
-            return $this->fromMinorUnits((int) $this->callbackData['amountTotal']);
+            return $this->fromMinorUnits((int) $this->callbackData['amountTotal'], $txCurr);
         }
         if (isset($this->callbackData['amount']) && is_numeric($this->callbackData['amount'])) {
-            return $this->fromMinorUnits((int) $this->callbackData['amount']);
+            return $this->fromMinorUnits((int) $this->callbackData['amount'], $txCurr);
         }
         return null;
     }
@@ -745,14 +751,33 @@ class XPay extends LarapayBase implements LarapayInterface
     public function getData(): array              { return $this->callbackData; }
     public function hasTocken(): bool             { return false; }
 
-    protected function toMinorUnits(float $amount): int
+    protected function currencyDecimals(?string $currency = null): int
     {
-        return (int) round($amount * 100);
+        $code = Str::upper(trim((string) ($currency ?: $this->transaction?->currency ?: $this->currency ?: 'USD')));
+
+        if (in_array($code, ['JPY', 'KRW', 'VND'], true)) {
+            return 0;
+        }
+        if (in_array($code, ['BHD', 'JOD', 'KWD', 'OMR', 'TND'], true)) {
+            return 3;
+        }
+
+        return 2;
     }
 
-    protected function fromMinorUnits(int $minorAmount): float
+    protected function toMinorUnits(float $amount, ?string $currency = null): int
     {
-        return round($minorAmount / 100, 2);
+        $factor = 10 ** $this->currencyDecimals($currency);
+
+        return (int) round($amount * $factor);
+    }
+
+    protected function fromMinorUnits(int $minorAmount, ?string $currency = null): float
+    {
+        $decimals = $this->currencyDecimals($currency);
+        $factor   = 10 ** $decimals;
+
+        return round($minorAmount / $factor, $decimals);
     }
 
     // =========================================================================
