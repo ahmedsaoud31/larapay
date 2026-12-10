@@ -6,10 +6,23 @@ use Illuminate\Support\Str;
 use Larapay\Core\LarapayBase;
 use Larapay\Core\LarapayInterface;
 use Larapay\Models\LarapayTransaction;
+use Larapay\Services\CustomerNormalizerService;
+use Larapay\Services\PaymentCurrencyResolverService;
 use Srmklive\PayPal\Services\PayPal as PayPalClient;
 
 class PayPal extends LarapayBase implements LarapayInterface
-{   
+{
+  protected array $billing = [
+    'name'  => null,
+    'email' => null,
+    'phone' => null,
+  ];
+  protected ?string $currency = null;
+  protected ?string $server_callback = null;
+  protected ?string $client_callback = null;
+  protected ?string $refrance = null;
+  protected ?LarapayTransaction $transaction = null;
+  protected ?string $reason = null;
   
   public function __construct(
     protected ?string $gateway = 'paypal',
@@ -67,6 +80,36 @@ class PayPal extends LarapayBase implements LarapayInterface
     return $this;
   }
 
+  /**
+   * Set order / cart details.
+   */
+  public function cart(
+    mixed   $id          = null,
+    ?string $description = null,
+    ?string $currency    = null,
+    ?float  $amount      = null,
+  ): static {
+    $this->cart_id          = $id          !== null ? (string) $id : $this->cart_id;
+    $this->cart_description = $description ?? $this->cart_description;
+    $this->currency         = $currency    ? Str::upper($currency) : $this->currency;
+    $this->amount           = $amount      ?? $this->amount;
+    return $this;
+  }
+
+  /**
+   * Set customer / payer details for PayPal Orders v2.
+   */
+  public function billing(
+    ?string $name  = null,
+    ?string $email = null,
+    ?string $phone = null,
+  ): static {
+    $this->billing['name']  = $name  ?? $this->billing['name'];
+    $this->billing['email'] = $email ?? $this->billing['email'];
+    $this->billing['phone'] = $phone ?? $this->billing['phone'];
+    return $this;
+  }
+
   protected function getPaypalConfig(): array
   {
       $mode = $this->mode === 'live' ? 'live' : 'sandbox';
@@ -110,6 +153,8 @@ class PayPal extends LarapayBase implements LarapayInterface
               return $this;
           }
 
+          $decimals = (new PaymentCurrencyResolverService())->getDecimalsForCurrency($this->currency);
+
           $orderData = [
               'intent' => 'CAPTURE',
               'purchase_units' => [
@@ -118,7 +163,7 @@ class PayPal extends LarapayBase implements LarapayInterface
                       'description'  => $this->cart_description,
                       'amount' => [
                           'currency_code' => $this->currency,
-                          'value' => number_format((float) $this->amount, 2, '.', '')
+                          'value' => number_format((float) $this->amount, $decimals, '.', '')
                       ]
                   ]
               ],
@@ -128,9 +173,21 @@ class PayPal extends LarapayBase implements LarapayInterface
               ]
           ];
 
+          $normalizer = new CustomerNormalizerService();
+          $normalized = $normalizer->normalize(
+              name: $this->billing['name'] ?? null,
+              email: $this->billing['email'] ?? null,
+              phone: $this->billing['phone'] ?? null,
+          );
+          $payer = $normalizer->buildPayPalPayer($normalized);
+          if ($payer !== null) {
+              $orderData['payer'] = $payer;
+          }
+
           $order = $provider->createOrder($orderData);
 
-          if (isset($order['id']) && $order['status'] !== 'FAILED') {
+          if (isset($order['id']) && ($order['status'] ?? '') !== 'FAILED') {
+              $this->refrance = (string) $order['id'];
               foreach ($order['links'] as $link) {
                   if ($link['rel'] === 'approve') {
                       $this->redirect = $link['href'];
@@ -181,5 +238,27 @@ class PayPal extends LarapayBase implements LarapayInterface
       }
 
       return $this;
+  }
+
+  /**
+   * Store the initiated payment as a pending LarapayTransaction.
+   */
+  public function register(): LarapayTransaction
+  {
+      $tx           = new LarapayTransaction;
+      $tx->type     = 'sale';
+      $tx->mode     = $this->mode === 'live' ? 'live' : 'sandbox';
+      $tx->uid      = $this->cart_id ?? $this->uid;
+      $tx->gateway  = $this->gateway;
+      $tx->refrance = $this->refrance ?? null;
+      $tx->amount   = $this->amount ?? 0;
+      $tx->currency = $this->currency ?? null;
+      $tx->response = json_encode(null);
+      $tx->status   = 'pending';
+      $tx->save();
+
+      $this->transaction = $tx;
+
+      return $tx;
   }
 }

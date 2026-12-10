@@ -9,6 +9,8 @@ use Larapay\Core\LarapayInterface;
 use Larapay\Models\LarapayTransaction;
 use Larapay\Core\Gateways\Kashier\Traits\Cart;
 use Larapay\Core\Gateways\Kashier\Traits\Billing;
+use Larapay\Services\CustomerNormalizerService;
+use Larapay\Services\PaymentCurrencyResolverService;
 
 /**
  * Kashier.io payment gateway.
@@ -148,10 +150,17 @@ class Kashier extends LarapayBase implements LarapayInterface
             return $this;
         }
 
-        $orderId = $this->cart_id ?? $this->uid;
-        $amount  = number_format((float) $this->amount, 2, '.', '');
+        $orderId        = $this->cart_id ?? $this->uid;
+        $currencyHelper = new PaymentCurrencyResolverService();
+        $amount         = $currencyHelper->formatDecimal((float) $this->amount, $this->currency);
 
-        $this->redirect = self::BASE_URL . '?' . http_build_query([
+        $normalizedCustomer = (new CustomerNormalizerService())->normalize(
+            name: $this->billing['name'] ?? null,
+            email: $this->billing['email'] ?? null,
+            phone: $this->billing['phone'] ?? null,
+        );
+
+        $queryParams = [
             'merchantId'       => $this->mid,
             'orderId'          => $orderId,
             'amount'           => $amount,
@@ -162,7 +171,20 @@ class Kashier extends LarapayBase implements LarapayInterface
             'serverWebhook'    => $this->server_callback,
             'allowedMethods'   => $this->allowed_methods,
             'display'          => $this->display,
-        ]);
+        ];
+
+        $metaData = array_filter([
+            'order_id'       => $orderId,
+            'customer_name'  => $normalizedCustomer['name'] !== 'Valued Customer' ? $normalizedCustomer['name'] : null,
+            'customer_email' => $normalizedCustomer['email'],
+            'customer_phone' => $normalizedCustomer['phone'],
+        ], fn ($v) => $v !== null && $v !== '');
+
+        if (! empty($metaData)) {
+            $queryParams['metaData'] = json_encode($metaData, JSON_UNESCAPED_UNICODE);
+        }
+
+        $this->redirect = self::BASE_URL . '?' . http_build_query($queryParams);
 
         return $this;
     }
@@ -190,9 +212,16 @@ class Kashier extends LarapayBase implements LarapayInterface
             return $this;
         }
 
-        $expireAt = $expireAt ?? now()->addHour()->toIso8601String();
-        $orderId  = $this->uid;
-        $amount   = number_format((float) $this->amount, 2, '.', '');
+        $expireAt       = $expireAt ?? now()->addHour()->toIso8601String();
+        $orderId        = $this->uid;
+        $currencyHelper = new PaymentCurrencyResolverService();
+        $amount         = $currencyHelper->formatDecimal((float) $this->amount, $this->currency);
+
+        $normalizedCustomer = (new CustomerNormalizerService())->normalize(
+            name: $this->billing['name'] ?? null,
+            email: $this->billing['email'] ?? null,
+            phone: $this->billing['phone'] ?? null,
+        );
 
         $body = [
             'merchantId'         => $this->mid,
@@ -215,11 +244,26 @@ class Kashier extends LarapayBase implements LarapayInterface
             $body['description'] = Str::limit($this->cart_description, 120);
         }
 
-        if (! empty($this->billing['email'])) {
-            $body['customer'] = [
-                'email'     => $this->billing['email'],
-                'reference' => $orderId,
-            ];
+        $customerPayload = array_filter([
+            'name'      => $normalizedCustomer['name'] !== 'Valued Customer' ? $normalizedCustomer['name'] : null,
+            'email'     => $normalizedCustomer['email'],
+            'phone'     => $normalizedCustomer['phone'],
+            'reference' => $orderId,
+        ], fn ($v) => $v !== null && $v !== '');
+
+        if (! empty($normalizedCustomer['email']) || ! empty($normalizedCustomer['phone']) || ($normalizedCustomer['name'] !== 'Valued Customer')) {
+            $body['customer'] = $customerPayload;
+        }
+
+        $metaData = array_filter([
+            'order_id'       => $orderId,
+            'customer_name'  => $customerPayload['name'] ?? null,
+            'customer_email' => $customerPayload['email'] ?? null,
+            'customer_phone' => $customerPayload['phone'] ?? null,
+        ], fn ($v) => $v !== null && $v !== '');
+
+        if (! empty($metaData)) {
+            $body['metaData'] = $metaData;
         }
         
         $this->post($this->apiBase() . '/v3/payment/sessions', $body, $this->apiHeaders());

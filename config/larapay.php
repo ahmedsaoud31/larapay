@@ -32,8 +32,9 @@ return [
         'payment_action' => env('PAYPAL_PAYMENT_ACTION', 'Sale'),
         // callback url
         'notify_url'     => env('PAYPAL_NOTIFY_URL', ''), 
-        'locale'         => env('PAYPAL_LOCALE', 'en_US'),
-        'validate_ssl'   => env('PAYPAL_VALIDATE_SSL', true),
+        'locale'               => env('PAYPAL_LOCALE', 'en_US'),
+        'validate_ssl'         => env('PAYPAL_VALIDATE_SSL', true),
+        'supported_currencies' => ['USD'],
     ],
     'paytabs' => [
         'profile_id' => env('PAYTABS_PROFILE_ID', ''),
@@ -87,7 +88,8 @@ return [
         // Options: card, wallet, bank_installments
         'allowed_methods' => env('KASHIER_ALLOWED_METHODS', 'card,wallet,bank_installments'),
         // Language for the hosted payment page ('en' or 'ar')
-        'display' => env('KASHIER_DISPLAY', 'en'),
+        'display'              => env('KASHIER_DISPLAY', 'en'),
+        'supported_currencies' => ['EGP', 'USD', 'EUR', 'GBP'],
     ],
 
     // Accepted Gateways
@@ -127,8 +129,9 @@ return [
             'public_key' => env('TAB_SANDBOX_PUBLIC_KEY', ''),
         ],
         'custom_checkout_url' => env('TAB_CUSTOM_CHECKOUT_URL', ''),
-        'server_callback' => null,
-        'client_callback' => null,
+        'server_callback'      => null,
+        'client_callback'      => null,
+        'supported_currencies' => ['USD'],
     ],
     'xpay' => [
         'live' => [
@@ -141,8 +144,12 @@ return [
             'secret_key'      => env('XPAY_TEST_SECRET_KEY', ''),
             'webhook_secret'  => env('XPAY_TEST_WEBHOOK_SECRET', ''),
         ],
-        'currency'        => env('XPAY_CURRENCY', 'USD'),
-        'pass_fees'       => env('XPAY_PASS_FEES', false),
+        'currency'             => env('XPAY_CURRENCY', 'USD'),
+        'supported_currencies' => [
+            'EGP', 'USD', 'EUR', 'GBP', 'AED', 'AUD', 'BHD',
+            'CAD', 'CNY', 'JOD', 'KWD', 'OMR', 'QAR', 'SAR',
+        ],
+        'pass_fees'            => env('XPAY_PASS_FEES', false),
         'fee_percentage'  => env('XPAY_FEE_PERCENTAGE', 0),
         'fee_fixed'       => env('XPAY_FEE_FIXED', 0),
         'server_callback' => null,

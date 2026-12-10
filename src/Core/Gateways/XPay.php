@@ -12,6 +12,8 @@ use Larapay\Core\Gateways\XPay\Traits\Cart;
 use Larapay\Core\LarapayBase;
 use Larapay\Core\LarapayInterface;
 use Larapay\Models\LarapayTransaction;
+use Larapay\Services\CustomerNormalizerService;
+use Larapay\Services\PaymentCurrencyResolverService;
 
 /**
  * XPay (xpay.app) payment gateway driver (Modern Checkout Sessions & Refunds API).
@@ -68,9 +70,11 @@ class XPay extends LarapayBase implements LarapayInterface
     protected ?string $client_callback   = null;
     protected ?string $cancel_url        = null;
     protected ?string $refrance          = null;
-    protected ?string $payment_intent_id = null;
-    protected ?string $charge_id         = null;
-    protected ?string $refund_id         = null;
+    protected ?string $payment_intent_id    = null;
+    protected ?string $charge_id            = null;
+    protected ?string $customer_id          = null;
+    protected ?string $external_customer_id = null;
+    protected ?string $refund_id            = null;
     protected ?string $reason            = null;
     protected array   $metadata          = [];
     protected ?LarapayTransaction $transaction = null;
@@ -122,6 +126,8 @@ class XPay extends LarapayBase implements LarapayInterface
         ?string $refrance                = null,
         ?string $payment_intent_id       = null,
         ?string $charge_id               = null,
+        ?string $customer_id             = null,
+        ?string $external_customer_id    = null,
         ?LarapayTransaction $transaction = null,
         ?string $reason                  = null,
         array   $metadata                = [],
@@ -130,18 +136,20 @@ class XPay extends LarapayBase implements LarapayInterface
         ?float  $fee_fixed               = null,
         ?float  $fee_amount              = null,
     ): static {
-        $this->uid               = $uid               ?? $this->uid;
-        $this->currency          = $currency          ? Str::upper($currency) : $this->currency;
-        $this->amount            = $amount            ?? $this->amount;
-        $this->cart_id           = $cart_id           ?? $this->cart_id;
-        $this->cart_description  = $cart_description  ?? $this->cart_description;
-        $this->server_callback   = $server_callback   ?? $this->server_callback;
-        $this->client_callback   = $client_callback   ?? $this->client_callback;
-        $this->cancel_url        = $cancel_url        ?? $this->cancel_url;
-        $this->refrance          = $refrance          ?? $this->refrance;
-        $this->payment_intent_id = $payment_intent_id ?? $this->payment_intent_id;
-        $this->charge_id         = $charge_id         ?? $this->charge_id;
-        $this->transaction       = $transaction       ?? $this->transaction;
+        $this->uid                  = $uid                  ?? $this->uid;
+        $this->currency             = $currency             ? Str::upper($currency) : $this->currency;
+        $this->amount               = $amount               ?? $this->amount;
+        $this->cart_id              = $cart_id              ?? $this->cart_id;
+        $this->cart_description     = $cart_description     ?? $this->cart_description;
+        $this->server_callback      = $server_callback      ?? $this->server_callback;
+        $this->client_callback      = $client_callback      ?? $this->client_callback;
+        $this->cancel_url           = $cancel_url           ?? $this->cancel_url;
+        $this->refrance             = $refrance             ?? $this->refrance;
+        $this->payment_intent_id    = $payment_intent_id    ?? $this->payment_intent_id;
+        $this->charge_id            = $charge_id            ?? $this->charge_id;
+        $this->customer_id          = $customer_id          ?? $this->customer_id;
+        $this->external_customer_id = $external_customer_id ?? $this->external_customer_id;
+        $this->transaction          = $transaction          ?? $this->transaction;
         $this->reason            = $reason            ?? $this->reason;
         $this->pass_fees         = $pass_fees         ?? $this->pass_fees;
         $this->fee_percentage    = $fee_percentage    !== null ? max(0.0, $fee_percentage) : $this->fee_percentage;
@@ -212,13 +220,23 @@ class XPay extends LarapayBase implements LarapayInterface
             $returnUrl .= $separator . 'session_id={CHECKOUT_SESSION_ID}';
         }
 
+        $normalizedCustomer = (new CustomerNormalizerService())->normalize(
+            name: $this->billing['name'] ?? null,
+            email: $this->billing['email'] ?? null,
+            phone: $this->billing['phone'] ?? null,
+            externalId: $this->billing['external_id'] ?? $this->external_customer_id,
+        );
+
+        $resolvedCustomerId = $this->resolveOrCreateCustomerId($normalizedCustomer);
+
         $metadata = array_merge([
-            'order_id'       => $orderRef,
-            'customer_name'  => $this->billing['name'] ?? null,
-            'customer_email' => $this->billing['email'] ?? null,
-            'customer_phone' => $this->billing['phone'] ?? null,
-            'base_amount'    => (string) $baseAmount,
-            'fee_amount'     => $computedFee > 0 ? (string) $computedFee : null,
+            'order_id'             => $orderRef,
+            'customer_name'        => $normalizedCustomer['name'] !== 'Valued Customer' ? $normalizedCustomer['name'] : ($this->billing['name'] ?? null),
+            'customer_email'       => $normalizedCustomer['email'],
+            'customer_phone'       => $normalizedCustomer['phone'],
+            'customer_external_id' => $normalizedCustomer['external_id'],
+            'base_amount'          => (string) $baseAmount,
+            'fee_amount'           => $computedFee > 0 ? (string) $computedFee : null,
         ], $this->metadata);
 
         $metadata = array_filter($metadata, fn ($v) => $v !== null && $v !== '');
@@ -265,6 +283,10 @@ class XPay extends LarapayBase implements LarapayInterface
             ],
             'lineItems' => $lineItems,
         ];
+
+        if ($resolvedCustomerId !== null && $resolvedCustomerId !== '') {
+            $body['customerId'] = $resolvedCustomerId;
+        }
 
         if ($this->cancel_url) {
             $body['cancelUrl'] = $this->cancel_url;
@@ -751,33 +773,110 @@ class XPay extends LarapayBase implements LarapayInterface
     public function getData(): array              { return $this->callbackData; }
     public function hasTocken(): bool             { return false; }
 
+    /**
+     * Best-effort non-blocking lookup/creation of an XPay customer (`POST /customers`)
+     * so Checkout Sessions attach `customerId` whenever possible without ever failing payment init.
+     *
+     * @param  array<string, mixed>  $normalizedCustomer
+     */
+    protected function resolveOrCreateCustomerId(array $normalizedCustomer): ?string
+    {
+        if (! empty($this->customer_id)) {
+            return $this->customer_id;
+        }
+
+        if (! empty($this->billing['customer_id'])) {
+            return (string) $this->billing['customer_id'];
+        }
+
+        $email      = $normalizedCustomer['email'] ?? null;
+        $phone      = $normalizedCustomer['phone'] ?? null;
+        $externalId = $normalizedCustomer['external_id'] ?? null;
+
+        // XPay /customers requires at least one of email, phone, or externalId
+        if (empty($email) && empty($phone) && empty($externalId)) {
+            return null;
+        }
+
+        $customerBody = array_filter([
+            'name'       => ($normalizedCustomer['name'] ?? '') !== 'Valued Customer' ? $normalizedCustomer['name'] : null,
+            'email'      => $email,
+            'phone'      => $phone,
+            'externalId' => $externalId,
+        ], fn ($v) => $v !== null && $v !== '');
+
+        if (empty($customerBody) || empty($this->secret_key)) {
+            return null;
+        }
+
+        try {
+            $headers = [
+                'Authorization' => 'Bearer ' . $this->secret_key,
+                'Accept'        => 'application/json',
+                'Content-Type'  => 'application/json',
+            ];
+
+            $createRes = Http::withHeaders($headers)
+                ->timeout(10)
+                ->post($this->endpoint . 'customers', $customerBody);
+
+            if ($createRes->successful()) {
+                $created = $createRes->json();
+                $id      = $created['id'] ?? $created['data']['id'] ?? null;
+                if (! empty($id) && is_string($id)) {
+                    $this->customer_id = $id;
+                    return $id;
+                }
+            }
+
+            // Duplicate / existing customer fallback lookup by email or externalId
+            $lookupParams = ! empty($email)
+                ? ['email' => $email]
+                : (! empty($externalId) ? ['externalId' => $externalId] : []);
+
+            if (! empty($lookupParams)) {
+                $lookupRes = Http::withHeaders($headers)
+                    ->timeout(10)
+                    ->get($this->endpoint . 'customers', $lookupParams);
+
+                if ($lookupRes->successful()) {
+                    $list = $lookupRes->json();
+                    $items = is_array($list['data'] ?? null) ? $list['data'] : (is_array($list) ? $list : []);
+                    $firstId = $items[0]['id'] ?? null;
+                    if (! empty($firstId) && is_string($firstId)) {
+                        $this->customer_id = $firstId;
+                        return $firstId;
+                    }
+                }
+            }
+        } catch (\Throwable $e) {
+            if (config('larapay.debug')) {
+                Log::warning('[Larapay][XPay] Customer resolve/create skipped: ' . $e->getMessage());
+            }
+        }
+
+        return null;
+    }
+
     protected function currencyDecimals(?string $currency = null): int
     {
         $code = Str::upper(trim((string) ($currency ?: $this->transaction?->currency ?: $this->currency ?: 'USD')));
 
-        if (in_array($code, ['JPY', 'KRW', 'VND'], true)) {
-            return 0;
-        }
-        if (in_array($code, ['BHD', 'JOD', 'KWD', 'OMR', 'TND'], true)) {
-            return 3;
-        }
-
-        return 2;
+        return (new PaymentCurrencyResolverService())->getDecimalsForCurrency($code);
     }
 
     protected function toMinorUnits(float $amount, ?string $currency = null): int
     {
-        $factor = 10 ** $this->currencyDecimals($currency);
+        $code = Str::upper(trim((string) ($currency ?: $this->transaction?->currency ?: $this->currency ?: 'USD')));
 
-        return (int) round($amount * $factor);
+        return (new PaymentCurrencyResolverService())->toMinorUnits($amount, $code);
     }
 
     protected function fromMinorUnits(int $minorAmount, ?string $currency = null): float
     {
-        $decimals = $this->currencyDecimals($currency);
-        $factor   = 10 ** $decimals;
+        $code = Str::upper(trim((string) ($currency ?: $this->transaction?->currency ?: $this->currency ?: 'USD')));
 
-        return round($minorAmount / $factor, $decimals);
+        return (new PaymentCurrencyResolverService())->fromMinorUnits($minorAmount, $code);
     }
 
     // =========================================================================

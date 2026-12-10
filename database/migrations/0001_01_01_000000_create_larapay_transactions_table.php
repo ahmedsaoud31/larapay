@@ -18,7 +18,7 @@ return new class extends Migration
             $table->string('type')->nullable();
             $table->string('uid')->nullable()->uniqid();
             $table->string('refrance')->nullable();
-            $table->decimal('amount', 15, 2)->default(0);
+            $table->decimal('amount', 15, 3)->default(0);
             $table->string('currency')->nullable();
             $table->json('response')->nullable();
             $table->string('status')->nullable();
@@ -34,6 +34,6 @@ return new class extends Migration
      */
     public function down(): void
     {
-        Schema::dropIfExists('larapaytransactions');
+        Schema::dropIfExists('larapay_transactions');
     }
 };

@@ -56,6 +56,21 @@ class LarapayServiceProvider extends ServiceProvider
         $this->app->singleton('larapay', function ($app) {
             return new LarapayManager($app);
         });
+
+        $this->app->singleton(\Larapay\Services\CustomerNormalizerService::class, function () {
+            return new \Larapay\Services\CustomerNormalizerService();
+        });
+
+        $this->app->singleton(\Larapay\Services\PaymentCurrencyResolverService::class, function () {
+            return new \Larapay\Services\PaymentCurrencyResolverService();
+        });
+
+        $this->app->singleton(\Larapay\Services\XPayService::class, function ($app) {
+            return new \Larapay\Services\XPayService(
+                $app->make(\Larapay\Services\PaymentCurrencyResolverService::class),
+                $app->make(\Larapay\Services\CustomerNormalizerService::class),
+            );
+        });
     }
 
     private function loadRoutes(): void

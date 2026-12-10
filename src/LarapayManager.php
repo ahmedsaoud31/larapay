@@ -96,7 +96,12 @@ class LarapayManager extends Manager
         if ($mode) {
             $this->config->set('larapay.mode', $mode);
         }
-        
-        return $this->driver($gateway);
+
+        $driverName = $gateway ?: $this->getDefaultDriver();
+        if (isset($this->drivers[$driverName])) {
+            unset($this->drivers[$driverName]);
+        }
+
+        return $this->driver($driverName);
     }
 }

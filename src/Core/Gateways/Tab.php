@@ -7,9 +7,16 @@ use Illuminate\Support\Str;
 use Larapay\Core\LarapayBase;
 use Larapay\Core\LarapayInterface;
 use Larapay\Models\LarapayTransaction;
+use Larapay\Services\CustomerNormalizerService;
+use Larapay\Services\PaymentCurrencyResolverService;
 
 class Tab extends LarapayBase implements LarapayInterface
 {
+    protected array $billing = [
+        'name'  => null,
+        'email' => null,
+        'phone' => null,
+    ];
     protected ?string $merchant_id = null;
     protected ?string $api_key = null;
     protected ?string $public_key = null;
@@ -19,6 +26,12 @@ class Tab extends LarapayBase implements LarapayInterface
     protected ?string $server_callback = null;
     protected ?string $client_callback = null;
     protected ?string $refrance = null;
+    protected ?string $cart_id = null;
+    protected ?string $cart_currency = null;
+    protected ?string $cart_amount = null;
+    protected ?string $cart_description = null;
+    protected ?LarapayTransaction $transaction = null;
+    protected ?string $reason = null;
 
     public function __construct(
         protected ?string $gateway = 'tab',
@@ -81,6 +94,36 @@ class Tab extends LarapayBase implements LarapayInterface
         return $this;
     }
 
+    /**
+     * Set order / cart details.
+     */
+    public function cart(
+        mixed   $id          = null,
+        ?string $description = null,
+        ?string $currency    = null,
+        ?float  $amount      = null,
+    ): static {
+        $this->cart_id          = $id          !== null ? (string) $id : $this->cart_id;
+        $this->cart_description = $description ?? $this->cart_description;
+        $this->currency         = $currency    ? Str::upper($currency) : $this->currency;
+        $this->amount           = $amount      ?? $this->amount;
+        return $this;
+    }
+
+    /**
+     * Set customer / billing details for Tab Travel checkout sessions & hosted links.
+     */
+    public function billing(
+        ?string $name  = null,
+        ?string $email = null,
+        ?string $phone = null,
+    ): static {
+        $this->billing['name']  = $name  ?? $this->billing['name'];
+        $this->billing['email'] = $email ?? $this->billing['email'];
+        $this->billing['phone'] = $phone ?? $this->billing['phone'];
+        return $this;
+    }
+
     protected function getApiBaseUrl(): string
     {
         return $this->mode === 'sandbox' ? 'https://api.test.tab.travel/v1' : 'https://api.tab.travel/v1';
@@ -98,28 +141,51 @@ class Tab extends LarapayBase implements LarapayInterface
         }
 
         $orderId = $this->cart_id ?? $this->uid;
-        $formattedAmount = number_format((float) $this->amount, 2, '.', '');
+        $decimals = (new PaymentCurrencyResolverService())->getDecimalsForCurrency($this->currency);
+        $formattedAmount = number_format((float) $this->amount, $decimals, '.', '');
+
+        $normalizedCustomer = (new CustomerNormalizerService())->normalize(
+            name: $this->billing['name'] ?? null,
+            email: $this->billing['email'] ?? null,
+            phone: $this->billing['phone'] ?? null,
+        );
+        $customerPayload = array_filter([
+            'name'  => $normalizedCustomer['name'] !== 'Valued Customer' ? $normalizedCustomer['name'] : null,
+            'email' => $normalizedCustomer['email'],
+            'phone' => $normalizedCustomer['phone'],
+        ], fn ($v) => $v !== null && $v !== '');
+
+        $sessionMetadata = array_filter([
+            'order_id'       => $orderId,
+            'customer_name'  => $normalizedCustomer['name'] !== 'Valued Customer' ? $normalizedCustomer['name'] : null,
+            'customer_email' => $normalizedCustomer['email'],
+            'customer_phone' => $normalizedCustomer['phone'],
+        ], fn ($v) => $v !== null && $v !== '');
 
         if (!empty($this->api_key)) {
             try {
+                $payload = [
+                    'amount'           => (float) $formattedAmount,
+                    'currency'         => $this->currency,
+                    'reference_id'     => $orderId,
+                    'description'      => $this->cart_description ?? ('Order #' . $orderId),
+                    'merchant_id'      => $this->merchant_id ?: null,
+                    'success_url'      => $this->client_callback,
+                    'cancel_url'       => $this->client_callback,
+                    'metadata'         => $sessionMetadata,
+                ];
+                if (!empty($customerPayload)) {
+                    $payload['customer'] = $customerPayload;
+                }
+
                 $response = Http::withToken($this->api_key)
                     ->timeout(15)
                     ->acceptJson()
-                    ->post($this->getApiBaseUrl() . '/checkout_sessions', [
-                        'amount'           => (float) $formattedAmount,
-                        'currency'         => $this->currency,
-                        'reference_id'     => $orderId,
-                        'description'      => $this->cart_description ?? ('Order #' . $orderId),
-                        'merchant_id'      => $this->merchant_id ?: null,
-                        'success_url'      => $this->client_callback,
-                        'cancel_url'       => $this->client_callback,
-                        'metadata'         => [
-                            'order_id' => $orderId,
-                        ],
-                    ]);
+                    ->post($this->getApiBaseUrl() . '/checkout_sessions', $payload);
 
                 if ($response->successful()) {
                     $data = $response->json();
+                    $this->refrance = $data['id'] ?? $data['session_id'] ?? $this->refrance;
                     $redirectUrl = $data['checkout_url'] ?? ($data['url'] ?? ($data['redirect_url'] ?? null));
 
                     if ($redirectUrl) {
@@ -138,15 +204,20 @@ class Tab extends LarapayBase implements LarapayInterface
             ? rtrim($this->custom_url, '/') 
             : 'https://business.tab.travel/pay/' . urlencode($merchantIdParam);
 
-        $queryParams = http_build_query([
-            'amount'      => $formattedAmount,
-            'currency'    => $this->currency,
-            'ref'         => $orderId,
-            'desc'        => $this->cart_description ?? ('Order #' . $orderId),
-            'success_url' => $this->client_callback,
-            'cancel_url'  => $this->client_callback,
-            'return_url'  => $this->client_callback,
-        ]);
+        $queryArray = array_filter([
+            'amount'         => $formattedAmount,
+            'currency'       => $this->currency,
+            'ref'            => $orderId,
+            'desc'           => $this->cart_description ?? ('Order #' . $orderId),
+            'success_url'    => $this->client_callback,
+            'cancel_url'     => $this->client_callback,
+            'return_url'     => $this->client_callback,
+            'customer_name'  => $customerPayload['name'] ?? null,
+            'customer_email' => $customerPayload['email'] ?? null,
+            'customer_phone' => $customerPayload['phone'] ?? null,
+        ], fn ($v) => $v !== null && $v !== '');
+
+        $queryParams = http_build_query($queryArray);
 
         $this->redirect = $baseUrl . (str_contains($baseUrl, '?') ? '&' : '?') . $queryParams;
 
@@ -186,5 +257,27 @@ class Tab extends LarapayBase implements LarapayInterface
         }
 
         return $this;
+    }
+
+    /**
+     * Store the initiated payment as a pending LarapayTransaction.
+     */
+    public function register(): LarapayTransaction
+    {
+        $tx           = new LarapayTransaction;
+        $tx->type     = 'sale';
+        $tx->mode     = $this->mode === 'live' ? 'live' : 'sandbox';
+        $tx->uid      = $this->cart_id ?? $this->uid;
+        $tx->gateway  = $this->gateway;
+        $tx->refrance = $this->refrance ?? null;
+        $tx->amount   = $this->amount ?? 0;
+        $tx->currency = $this->currency ?? null;
+        $tx->response = json_encode(null);
+        $tx->status   = 'pending';
+        $tx->save();
+
+        $this->transaction = $tx;
+
+        return $tx;
     }
 }
