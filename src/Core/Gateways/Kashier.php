@@ -64,6 +64,7 @@ class Kashier extends LarapayBase implements LarapayInterface
     protected ?string $display         = null;
     protected ?LarapayTransaction  $transaction         = null;
     protected ?string  $reason         = null;
+    protected ?string  $brand_name     = null;
 
     protected ?string $session_id          = null;
     protected ?string $session_url         = null;
@@ -112,6 +113,7 @@ class Kashier extends LarapayBase implements LarapayInterface
         ?string $display                    = null,
         ?LarapayTransaction $transaction    = null,
         ?string $reason                     = null,
+        ?string $brand_name                 = null,
     ): static {
         $this->uid              = $uid              ?? $this->uid;
         $this->currency         = $currency         ? Str::upper($currency) : $this->currency;
@@ -125,6 +127,7 @@ class Kashier extends LarapayBase implements LarapayInterface
         $this->display          = $display          ?? $this->display;
         $this->transaction      = $transaction      ?? $this->transaction;
         $this->reason           = $reason           ?? $this->reason;
+        $this->brand_name       = $brand_name       ?? $this->brand_name;
         return $this;
     }
 
@@ -175,6 +178,8 @@ class Kashier extends LarapayBase implements LarapayInterface
 
         $metaData = array_filter([
             'order_id'       => $orderId,
+            'site_name'      => trim((string) ($this->brand_name ?? '')) ?: null,
+            'description'    => trim((string) ($this->cart_description ?? '')) ?: null,
             'customer_name'  => $normalizedCustomer['name'] !== 'Valued Customer' ? $normalizedCustomer['name'] : null,
             'customer_email' => $normalizedCustomer['email'],
             'customer_phone' => $normalizedCustomer['phone'],

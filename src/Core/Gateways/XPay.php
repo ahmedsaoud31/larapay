@@ -498,52 +498,25 @@ class XPay extends LarapayBase implements LarapayInterface
 
     /**
      * Resolve the refund `amount` in minor units for `POST /refunds`.
-     * Handles cross-currency settlement (e.g. USD presentment settled in EGP on XPay).
-     * Returns `null` when omitting `amount` is appropriate (full remaining refund on a cross-currency charge).
+     * XPay expects `amount` in the original transaction currency's minor units
+     * (e.g. USD cents `2000` for `$20.00`), even when settled in EGP.
+     * Returns `null` for a full remaining refund so XPay refunds the exact remaining balance.
      */
     protected function resolveRefundMinorUnits(float $requestedAmount): ?int
     {
         $sessionData = $this->callbackData;
-        if ((empty($sessionData) || empty($sessionData['paymentIntent'])) && $this->transaction && ! empty($this->transaction->response)) {
+        if ((empty($sessionData) || empty($sessionData['currency'])) && $this->transaction && ! empty($this->transaction->response)) {
             $decoded = json_decode($this->transaction->response, true);
             if (is_array($decoded)) {
                 $sessionData = $decoded;
             }
         }
 
-        $piCurrency = strtoupper((string) (
-            $sessionData['paymentIntent']['currency']
-            ?? $sessionData['paymentIntent']['latestCharge']['currency']
-            ?? ''
-        ));
-        $piAmount = $sessionData['paymentIntent']['amountReceived']
-            ?? $sessionData['paymentIntent']['amount']
-            ?? $sessionData['paymentIntent']['latestCharge']['amountCaptured']
-            ?? $sessionData['paymentIntent']['latestCharge']['amount']
-            ?? null;
+        $txCurrency = strtoupper((string) ($this->transaction?->currency ?: ($sessionData['currency'] ?? '') ?: $this->currency ?: 'USD'));
 
-        $txCurrency = strtoupper((string) ($this->transaction?->currency ?: $this->currency ?: 'USD'));
-
-        // If the Charge was settled in a different currency (e.g. EGP) than the Checkout Session (e.g. USD):
-        if ($piCurrency !== '' && $txCurrency !== '' && $piCurrency !== $txCurrency) {
-            // For a full refund of the remaining balance, omit `amount` so XPay refunds the exact remaining Charge balance
-            if ($this->isFullRemainingRefund($requestedAmount)) {
-                return null;
-            }
-
-            // For a partial refund, scale proportionally against the Charge's minor-unit amount or exchangeRate
-            if (is_numeric($piAmount) && (int) $piAmount > 0 && $this->transaction && (float) $this->transaction->amount > 0) {
-                $ratio = $requestedAmount / (float) $this->transaction->amount;
-                return max(1, (int) round($ratio * (float) $piAmount));
-            }
-
-            $exchangeRate = $sessionData['paymentIntent']['presentmentDetails']['exchangeRate']
-                ?? $sessionData['presentmentDetails']['exchangeRate']
-                ?? null;
-
-            if (is_numeric($exchangeRate) && (float) $exchangeRate > 0) {
-                return max(1, $this->toMinorUnits($requestedAmount * (float) $exchangeRate, $piCurrency));
-            }
+        // For a full refund of the remaining balance, omit `amount` so XPay refunds the exact remaining balance automatically
+        if ($this->isFullRemainingRefund($requestedAmount)) {
+            return null;
         }
 
         return $this->toMinorUnits($requestedAmount, $txCurrency);

@@ -23,6 +23,7 @@ class PayPal extends LarapayBase implements LarapayInterface
   protected ?string $refrance = null;
   protected ?LarapayTransaction $transaction = null;
   protected ?string $reason = null;
+  protected ?string $brand_name = null;
   
   public function __construct(
     protected ?string $gateway = 'paypal',
@@ -65,6 +66,7 @@ class PayPal extends LarapayBase implements LarapayInterface
     ?string $refrance = null,
     ?LarapayTransaction $transaction = null,
     ?string $reason = null,
+    ?string $brand_name = null,
   ): static {
     $this->uid = $uid ?? $this->uid;
     $this->currency = $currency ? Str::upper($currency) : $this->currency;
@@ -76,6 +78,7 @@ class PayPal extends LarapayBase implements LarapayInterface
     $this->refrance = $refrance ?? $this->refrance;
     $this->transaction = $transaction ?? $this->transaction;
     $this->reason = $reason ?? $this->reason;
+    $this->brand_name = $brand_name ?? $this->brand_name;
     
     return $this;
   }
@@ -167,10 +170,11 @@ class PayPal extends LarapayBase implements LarapayInterface
                       ]
                   ]
               ],
-              'application_context' => [
+              'application_context' => array_filter([
+                  'brand_name' => trim((string) ($this->brand_name ?? '')) !== '' ? Str::limit(trim((string) $this->brand_name), 127, '') : null,
                   'cancel_url' => $this->client_callback . '?status=cancel',
                   'return_url' => $this->client_callback . '?status=success',
-              ]
+              ], fn ($v) => $v !== null && $v !== '')
           ];
 
           $normalizer = new CustomerNormalizerService();
